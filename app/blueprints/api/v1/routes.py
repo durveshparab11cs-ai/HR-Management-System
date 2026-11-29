@@ -1394,19 +1394,26 @@ def kiosk_enroll_and_punch():
 
         # Return comprehensive profile
         punch_msg = f"Biometric Face Successfully Assigned to {code}! {action_type} recorded." if punch_recorded else f"Biometric Face Successfully Assigned to {code}!"
+        emp_name = (getattr(master, "employee_name", None) or getattr(employee, "full_name", None) or "Employee")
+        emp_dept = (getattr(employee, "department", None) or getattr(master, "department", None) or "General")
+        emp_desig = (getattr(employee, "designation", None) or getattr(master, "designation", None) or "Staff")
+        emp_loc = (getattr(employee, "branch", None) or getattr(master, "working_location", None) or "Head Office")
+        emp_email = (getattr(employee, "personal_email", None) or "Pending Web Registration")
+        emp_doj = str(getattr(employee, "date_joined", "")) if getattr(employee, "date_joined", None) else "Pending Registration"
+
         return jsonify({
             "success": True,
             "match_found": True,
             "enrolled_new": True,
             "employee": {
-                "id": master.id,
+                "id": getattr(master, "id", None) or getattr(employee, "id", 0),
                 "employee_code": code,
-                "name": master.employee_name or "Employee",
-                "department": getattr(employee, "department", None) or master.department or "General",
-                "designation": getattr(employee, "designation", None) or master.designation or "Staff",
-                "working_location": getattr(employee, "branch", None) or master.working_location or "Head Office",
-                "date_of_joining": str(getattr(employee, "date_joined", "")) if getattr(employee, "date_joined", None) else "Pending Registration",
-                "official_email": getattr(master, "official_email", "") or getattr(employee, "personal_email", "") or "Pending Web Registration",
+                "name": emp_name,
+                "department": emp_dept,
+                "designation": emp_desig,
+                "working_location": emp_loc,
+                "date_of_joining": emp_doj,
+                "official_email": emp_email,
                 "registered_photo": photo_b64,
                 "captured_photo": photo_b64,
                 "confidence_score": 100.0,
@@ -1432,8 +1439,8 @@ def kiosk_enroll_and_punch():
         traceback.print_exc(file=sys.stderr)
         return jsonify({
             "success": False,
-            "message": f"Enrollment error: {str(exc)}"
-        }), 400
+            "message": f"Biometric link error: {str(exc)}"
+        }), 200
 
 
 @api_bp.route("/kiosk/attendance", methods=["POST"])
