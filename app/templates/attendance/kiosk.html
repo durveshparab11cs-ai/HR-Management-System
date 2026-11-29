@@ -1727,14 +1727,14 @@
             })
           });
 
-          const data = await res.json();
+          const data = await res.json().catch(() => ({ success: false, message: `Server HTTP ${res.status} Error` }));
           if (res.ok && data.success) {
             KioskAudio.successChime();
             showToast(`Face Linked to ${data.employee.name} (${code})!`, 'success');
             // Transition directly to Recognized Profile with CHECK IN and CHECK OUT buttons
             renderProfileRecognized(data);
           } else {
-            const errMsg = data.message || data.error?.message || data.error || data.details || 'Could not link face. Please verify your employee code.';
+            const errMsg = data.message || data.error?.message || data.error || (data.details && JSON.stringify(data.details)) || `Could not link face (HTTP ${res.status}).`;
             if (errBox) {
               errBox.textContent = errMsg;
               errBox.style.display = 'block';
