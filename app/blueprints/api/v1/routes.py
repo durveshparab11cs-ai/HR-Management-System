@@ -1276,7 +1276,6 @@ def kiosk_enroll_and_punch():
                 department=(employee.department if employee and employee.department else "General"),
                 designation=(employee.designation if employee and employee.designation else "Staff"),
                 working_location=(employee.branch if employee and employee.branch else "Head Office"),
-                official_email=(employee.personal_email if employee and employee.personal_email else None),
                 is_registered=bool(employee)
             )
             db.session.add(master)
