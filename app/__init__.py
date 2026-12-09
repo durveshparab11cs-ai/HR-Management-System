@@ -653,12 +653,24 @@ def _register_root_redirect(app: Flask) -> None:
 
 
 def _register_health(app: Flask) -> None:
-    """Register the /health liveness probe and /camera-test diagnostic endpoints."""
+    """Register /health (liveness), /ready (readiness/drain), and /camera-test endpoints."""
+    import signal  # noqa: PLC0415
     from flask import jsonify, render_template  # noqa: PLC0415
+
+    app.extensions["draining"] = False
+
+    def _mark_draining(signum, frame):  # noqa: ARG001
+        app.extensions["draining"] = True
+
+    try:
+        signal.signal(signal.SIGTERM, _mark_draining)
+    except (ValueError, OSError):
+        # signal.signal only works in main thread
+        pass
 
     @app.route("/health")
     def health():
-        """Lightweight liveness probe endpoint for Render health checks."""
+        """Lightweight liveness probe endpoint for load balancers."""
         db_status = "untested"
         try:
             from app.extensions.database import db  # noqa: PLC0415
@@ -669,10 +681,31 @@ def _register_health(app: Flask) -> None:
             app.logger.warning("Database probe during health check: %s", e)
             db_status = f"warning: {str(e)}"
 
-        # Always return 200 OK so web container passes Render liveness probes
         return jsonify({
             "status": "ok",
             "database": db_status,
+            "version": app.config.get("APP_VERSION", "1.0.0")
+        }), 200
+
+    @app.route("/ready")
+    def ready():
+        """
+        Readiness probe for zero-downtime AWS ALB / Nginx rolling deploys.
+        Returns 503 while draining (SIGTERM) or if database is unreachable.
+        """
+        if app.extensions.get("draining"):
+            return jsonify({"status": "draining", "ready": False}), 503
+
+        try:
+            from app.extensions.database import db  # noqa: PLC0415
+            from sqlalchemy import text  # noqa: PLC0415
+            db.session.execute(text("SELECT 1"))
+        except Exception as e:
+            return jsonify({"status": "db_unavailable", "ready": False, "error": str(e)}), 503
+
+        return jsonify({
+            "status": "ready",
+            "ready": True,
             "version": app.config.get("APP_VERSION", "1.0.0")
         }), 200
 
@@ -718,12 +751,30 @@ def _auto_create_tables(app: Flask) -> None:
     """
     Create all DB tables on first boot, run safe column migrations,
     and initialize essential records.
+
+    Zero-downtime provisions:
+    - Set SKIP_BOOT_DDL=1 during rolling Gunicorn worker reloads after pre-flight
+      migration so new workers become ready immediately without DDL lock contention.
+    - On PostgreSQL, acquires an advisory lock so concurrent multi-worker boots
+      serialize schema/seed checks safely.
     """
     import os  # noqa: PLC0415
+    if os.environ.get("SKIP_BOOT_DDL", "").strip().lower() in ("1", "true", "yes"):
+        app.logger.info("SKIP_BOOT_DDL enabled — skipping boot DDL/seed for fast zero-downtime worker start.")
+        return
+
+    pg_lock_acquired = False
     try:
         with app.app_context():
             from app.extensions.database import db  # noqa: PLC0415
             from sqlalchemy import text, inspect  # noqa: PLC0415
+
+            if db.engine.dialect.name == "postgresql":
+                try:
+                    db.session.execute(text("SELECT pg_advisory_lock(8842019)"))
+                    pg_lock_acquired = True
+                except Exception as lock_exc:
+                    app.logger.warning("Advisory lock skipped: %s", lock_exc)
             
             # STEP 0.5: Ensure EmployeeHospitalAssignment model is imported so SQLAlchemy knows about it
             try:
@@ -856,6 +907,16 @@ def _auto_create_tables(app: Flask) -> None:
 
     except Exception as exc:
         app.logger.error("❌ _auto_create_tables() failed: %s", exc)
+    finally:
+        if pg_lock_acquired:
+            try:
+                with app.app_context():
+                    from app.extensions.database import db  # noqa: PLC0415
+                    from sqlalchemy import text  # noqa: PLC0415
+                    db.session.execute(text("SELECT pg_advisory_unlock(8842019)"))
+                    db.session.commit()
+            except Exception:
+                pass
 
 
 def _migrate_add_columns(db) -> None:

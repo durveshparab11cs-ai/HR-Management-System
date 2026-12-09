@@ -666,15 +666,15 @@ def kiosk_identify():
 
         suggested = "CHECK-OUT" if (is_in and not is_out) else "CHECK-IN"
 
-        # Generate single-use punch token
-        _cleanup_kiosk_tokens()
-        punch_token = str(uuid.uuid4())
-        _KIOSK_PUNCH_TOKENS[punch_token] = {
+        # Generate stateless signed punch token (safe across multi-worker & zero-downtime reloads)
+        from flask import current_app
+        from itsdangerous import URLSafeTimedSerializer
+        _serializer = URLSafeTimedSerializer(current_app.config.get("SECRET_KEY", "hrms-kiosk-secret"))
+        punch_token = _serializer.dumps({
             "code": code,
             "cand_id": cand["id"],
             "source": cand.get("source"),
-            "expires": time.time() + 90  # 90 seconds window
-        }
+        }, salt="kiosk-punch")
 
         # Log biometric verification audit
         try:
@@ -763,12 +763,24 @@ def kiosk_punch_action():
         return jsonify({"success": False, "message": "Employee code is required."}), 400
 
     _cleanup_kiosk_tokens()
-    # Verify token
+    # Verify token (supports stateless signed tokens across workers/reloads + legacy in-memory tokens)
     if token:
-        token_info = _KIOSK_PUNCH_TOKENS.get(token)
-        if not token_info or token_info.get("code") != code:
+        from flask import current_app
+        from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+        _serializer = URLSafeTimedSerializer(current_app.config.get("SECRET_KEY", "hrms-kiosk-secret"))
+        token_valid = False
+        try:
+            payload = _serializer.loads(token, salt="kiosk-punch", max_age=120)
+            if payload.get("code") == code:
+                token_valid = True
+        except (BadSignature, SignatureExpired):
+            token_info = _KIOSK_PUNCH_TOKENS.get(token)
+            if token_info and token_info.get("code") == code:
+                _KIOSK_PUNCH_TOKENS.pop(token, None)
+                token_valid = True
+
+        if not token_valid:
             return jsonify({"success": False, "message": "Verification session expired. Please re-scan your face."}), 403
-        _KIOSK_PUNCH_TOKENS.pop(token, None)
 
     try:
         tz = ZoneInfo("Asia/Kolkata")
